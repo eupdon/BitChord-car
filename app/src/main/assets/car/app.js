@@ -13,7 +13,7 @@
     ws: null, seq: 0, pending: {}, delay: 500, connected: false,
     state: null, stateAt: 0,
     page: 'home', prevPage: 'home',
-    home: [], homeLoading: false,
+    home: [], homeLoading: false, homeHasMore: false, homeLoadingMore: false,
     search: {
       songs: [], searchId: null, query: '', filter: 'ALL',
       top: null, sections: [], recents: [],
@@ -58,7 +58,7 @@
           S.pending[id].reject(new Error('응답이 없습니다'));
           delete S.pending[id];
         }
-      }, ['lyrics.get', 'home', 'library', 'search.detailed', 'play.item', 'player.playStation', 'detail'].indexOf(method) >= 0
+      }, ['lyrics.get', 'home', 'home:more', 'library', 'search.detailed', 'play.item', 'player.playStation', 'detail'].indexOf(method) >= 0
         ? 30000 : 15000);
     });
   }
@@ -66,6 +66,14 @@
   async function act(method, params) {
     try { return await call(method, params); }
     catch (e) { toast(e && e.message ? e.message : '요청을 처리하지 못했습니다'); }
+  }
+
+  // A song picked anywhere starts playback and brings the now-playing screen
+  // forward. The sheet opens first so the car never waits on a network round
+  // trip before showing the player; the phone's next state frame fills it in.
+  function playAndShow(method, params) {
+    openSheet();
+    return act(method, params);
   }
 
   function connect() {
@@ -174,12 +182,31 @@
     try {
       const data = await call('home');
       S.home = data.shelves || [];
+      S.homeHasMore = !!data.hasMore;
       renderHome();
     } catch (e) {
+      S.homeHasMore = false;
       $('homeShelves').innerHTML =
         '<div class="empty">홈 피드를 불러오지 못했습니다.<br>폰의 YouTube Music 연결을 확인해 주세요.</div>';
     } finally {
       S.homeLoading = false;
+    }
+  }
+
+  async function loadMoreHome() {
+    if (S.homeLoading || S.homeLoadingMore || !S.homeHasMore) return;
+    S.homeLoadingMore = true;
+    renderHome();
+    try {
+      const data = await call('home:more');
+      S.home = (S.home || []).concat(data.shelves || []);
+      S.homeHasMore = !!data.hasMore;
+    } catch (e) {
+      S.homeHasMore = false;
+      toast(e && e.message ? e.message : '다음 피드를 불러오지 못했습니다');
+    } finally {
+      S.homeLoadingMore = false;
+      renderHome();
     }
   }
 
@@ -223,7 +250,7 @@
         subEl.textContent = item.subtitle || '';
         card.appendChild(subEl);
         if (playable) {
-          card.onclick = function () { act('home.play', { shelf: si, item: ii }); };
+          card.onclick = function () { playAndShow('home.play', { shelf: si, item: ii }); };
         } else if (item.browseId) {
           card.onclick = function () {
             openDetail({
@@ -237,6 +264,13 @@
       sec.appendChild(row);
       box.appendChild(sec);
     });
+
+    if (S.homeLoadingMore) {
+      const more = document.createElement('div');
+      more.className = 'empty';
+      more.textContent = '더 불러오는 중…';
+      box.appendChild(more);
+    }
   }
 
   // ---- player rendering --------------------------------------------------
@@ -349,7 +383,7 @@
     // A song picked from search leads a station: only that song plus its own
     // related tracks go into the queue, never the whole result list.
     if (from === 'search') {
-      act('player.playStation', {
+      playAndShow('player.playStation', {
         kind: kind, id: item.id,
         title: item.title, artist: item.subtitle,
         thumbnailUrl: item.thumbnailUrl, durationText: item.durationText,
@@ -357,10 +391,10 @@
       return;
     }
     if (item.playIndex >= 0 && S.search.searchId && S.search.query) {
-      act('player.playSearch', { searchId: S.search.searchId, index: item.playIndex });
+      playAndShow('player.playSearch', { searchId: S.search.searchId, index: item.playIndex });
       return;
     }
-    act('play.item', {
+    playAndShow('play.item', {
       kind: kind, id: item.id,
       title: item.title, artist: item.subtitle,
       thumbnailUrl: item.thumbnailUrl,
@@ -558,7 +592,7 @@
     play.className = 'pill-btn detail-play';
     play.innerHTML = ico('play') + '<span>모두 재생</span>';
     play.disabled = !d.key || !d.songs.length;
-    play.onclick = function () { act('detail.play', { key: d.key, index: 0 }); };
+    play.onclick = function () { playAndShow('detail.play', { key: d.key, index: 0 }); };
     info.appendChild(eyebrow);
     info.appendChild(title);
     info.appendChild(meta);
@@ -578,7 +612,7 @@
     }
     d.songs.forEach(function (song, i) {
       box.appendChild(makeRow(song, i, function () {
-        act('detail.play', { key: d.key, index: i });
+        playAndShow('detail.play', { key: d.key, index: i });
       }));
     });
   }
@@ -758,6 +792,14 @@
 
   async function loadLyrics() {
     const box = $('psLyrics');
+    const videoId = S.state && S.state.track && S.state.track.videoId || '';
+    if (!videoId) {
+      S.lyricNodes = [];
+      S.activeLyric = -1;
+      S.lastLyricTrack = '';
+      box.innerHTML = '<div class="empty">재생 중인 곡이 없습니다.</div>';
+      return;
+    }
     box.innerHTML = '<div class="empty">폰에서 가사를 불러오는 중…</div>';
     S.lyricNodes = [];
     S.activeLyric = -1;
@@ -812,7 +854,12 @@
     $('psQueue').classList.toggle('hidden', tab !== 'queue');
     if (tab === 'lyrics') {
       const vid = S.state && S.state.track && S.state.track.videoId || '';
-      if (vid !== S.lastLyricTrack || !S.lyricNodes.length) {
+      if (!vid) {
+        S.lastLyricTrack = '';
+        S.lyricNodes = [];
+        S.activeLyric = -1;
+        $('psLyrics').innerHTML = '<div class="empty">재생 중인 곡이 없습니다.</div>';
+      } else if (vid !== S.lastLyricTrack || !S.lyricNodes.length) {
         S.lastLyricTrack = vid;
         loadLyrics();
       } else updateLyrics();
@@ -893,6 +940,13 @@
       else goto('home');
     };
 
+    // Home keeps paging as the tail comes into view, the way the app's feed
+    // does. `home:more` is a no-op once the phone has exhausted the token.
+    $('main').addEventListener('scroll', function () {
+      if (S.page !== 'home' || S.homeLoading || S.homeLoadingMore || !S.homeHasMore) return;
+      if (this.scrollTop + this.clientHeight >= this.scrollHeight - 600) loadMoreHome();
+    });
+
     document.querySelectorAll('#searchChips .chip').forEach(function (chip) {
       chip.onclick = function () {
         S.search.filter = chip.dataset.filter;
@@ -926,5 +980,8 @@
   }
 
   bindAll();
+  // The car opens on the player, not the browse pages: the first frame lands
+  // on the now-playing screen and closing it reveals Home behind.
+  openSheet('lyrics');
   connect();
 })();
