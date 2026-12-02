@@ -193,6 +193,10 @@ class CarSessionController(
                 HomeDataDto.serializer(),
                 CarHomeGateway.load(),
             )
+            "home:more" -> CarJson.codec.encodeToJsonElement(
+                HomeDataDto.serializer(),
+                CarHomeGateway.more(),
+            )
             "home.play" -> {
                 val song = CarHomeGateway.playable(p.int("shelf"), p.int("item"))
                     ?: error("홈 피드가 만료되었습니다")

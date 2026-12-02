@@ -251,4 +251,6 @@ data class HomeShelfDto(
 @Serializable
 data class HomeDataDto(
     val shelves: List<HomeShelfDto> = emptyList(),
+    /** Whether the browser can ask `home:more` for another page. */
+    val hasMore: Boolean = false,
 )
